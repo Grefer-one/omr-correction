@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#14213d">
+<title>ماسح وتصحيح OMR</title>
+<style>
+:root{--bg:#f3f6fb;--card:#fff;--ink:#172033;--muted:#687386;--line:#e1e7f0;--blue:#2457c5;--green:#16834a;--amber:#a96700;--red:#bd352b}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-family:Tahoma,Arial,sans-serif}
+header{background:#14213d;color:white;padding:22px max(18px,calc((100% - 980px)/2))}
+header h1{font-size:22px;margin:0 0 7px}header p{margin:0;color:#d8e1f1;font-size:13px}
+main{max-width:980px;margin:22px auto;padding:0 15px}.panel,.card{background:white;border:1px solid var(--line);border-radius:14px;padding:17px;margin-bottom:14px}
+h2{font-size:18px;margin:0 0 14px}button{border:0;border-radius:9px;padding:11px 15px;background:var(--blue);color:white;font:inherit;cursor:pointer}
+button.secondary{background:#e9eef8;color:#1c376f}button:disabled{opacity:.5;cursor:wait}
+input{width:100%;padding:11px;border:1px solid #ccd5e2;border-radius:9px;background:white}
+.actions{display:flex;gap:9px;flex-wrap:wrap;margin-top:12px}.muted{color:var(--muted);font-size:13px;line-height:1.7}
+.preview{margin-top:12px;text-align:center}.preview img{max-width:100%;max-height:480px;object-fit:contain;border:1px solid var(--line);border-radius:10px;background:white}
+.notice{background:#fff8e8;border:1px solid #f2dfb5;padding:12px;border-radius:10px;font-size:13px;line-height:1.8}
+.status{padding:10px;border-radius:9px;background:#edf1f7;margin-top:12px;font-size:13px}.ok{background:#e8f7ee;color:var(--green)}.bad{background:#ffedeb;color:var(--red)}
+.score{font-size:28px;font-weight:bold;color:var(--green);margin:8px 0}
+table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:9px;border-bottom:1px solid var(--line);text-align:right}th{background:#f7f9fc}
+.review{background:#fff3dc}.correct{color:var(--green);font-weight:bold}.wrong{color:var(--red);font-weight:bold}
+.hidden{display:none!important}footer{text-align:center;color:var(--muted);font-size:12px;padding:18px}
+@media print{body{background:white}header,.no-print,footer{display:none!important}main{margin:0;padding:0}.panel{border:0;padding:0}#resultPanel{display:block!important}.preview{display:none!important}}
+</style></head>
+<body>
+<header><h1>ماسح وتصحيح أوراق OMR</h1><p>نسخة مستقلة · لا تتطلب أسماء التلاميذ أو إعداد القسم</p></header>
+<main>
+<section class="panel no-print">
+<h2>التقاط ورقة الإجابة أو رفعها</h2>
+<p class="muted">التقط صورة واحدة للورقة كاملة أو اختر صورة محفوظة. سيبدأ التحليل والتصحيح مباشرة بعد اختيار الصورة.</p>
+<input id="imageInput" type="file" accept="image/*" capture="environment">
+<div class="actions">
+<button id="scanBtn" disabled>مسح وتصحيح الصورة</button>
+<button id="resetBtn" class="secondary">مسح وإعادة المحاولة</button>
+</div>
+<div id="status" class="status">لم يتم اختيار صورة بعد.</div>
+<div class="preview"><img id="previewImg" class="hidden" alt="معاينة ورقة الإجابة"></div>
+</section>
+<section id="resultPanel" class="panel hidden">
+<h2>نتيجة المسح والتصحيح</h2>
+<div id="score" class="score"></div>
+<div id="summary" class="muted"></div>
+<div style="overflow:auto;margin-top:12px">
+<table><thead><tr><th>السؤال</th><th>إجابة الورقة</th><th>الإجابة الصحيحة</th><th>النقطة</th><th>الحالة</th></tr></thead><tbody id="details"></tbody></table>
+</div>
+<div class="actions no-print"><button id="printBtn">طباعة النتيجة</button><button id="againBtn" class="secondary">مسح ورقة أخرى</button></div>
+</section>
+<section class="notice no-print">تنبيه: هذه نسخة تجريبية تستخدم مفتاح التصحيح وإحداثيات ورقة OMR الحالية (14 سؤالاً). إذا كانت الورقة مختلفة في التصميم أو عدد الأسئلة فلن تكون النتائج صالحة.</section>
+</main><footer>تعمل المعالجة داخل المتصفح؛ لا تُرفع الصورة إلى خادم.</footer>
+<script>
+const $=id=>document.getElementById(id);
+let selectedBlob=null,lastResult=null;
+function imageFromBlob(blob){return new Promise((resolve,reject)=>{const u=URL.createObjectURL(blob),im=new Image();im.onload=()=>{URL.revokeObjectURL(u);resolve(im)};im.onerror=()=>{URL.revokeObjectURL(u);reject(new Error("تعذر فتح الصورة"))};im.src=u})}
+function solveLinear(A,b){
+ const n=b.length; A=A.map((r,i)=>r.slice().concat([b[i]]));
+ for(let i=0;i<n;i++){let m=i;for(let j=i+1;j<n;j++)if(Math.abs(A[j][i])>Math.abs(A[m][i]))m=j;
+ if(Math.abs(A[m][i])<1e-10)throw new Error("تعذر حساب تصحيح المنظور");
+ [A[i],A[m]]=[A[m],A[i]];let d=A[i][i];for(let k=i;k<=n;k++)A[i][k]/=d;
+ for(let j=0;j<n;j++)if(j!==i){let f=A[j][i];for(let k=i;k<=n;k++)A[j][k]-=f*A[i][k]}}
+ return A.map(r=>r[n]);
+}
+function homography(src,dst){
+ const A=[],b=[];for(let i=0;i<4;i++){let [x,y]=src[i],[u,v]=dst[i];
+ A.push([x,y,1,0,0,0,-u*x,-u*y]);b.push(u);A.push([0,0,0,x,y,1,-v*x,-v*y]);b.push(v)}
+ return solveLinear(A,b).concat([1]);
+}
+function mapPoint(H,x,y){let d=H[6]*x+H[7]*y+1;return [(H[0]*x+H[1]*y+H[2])/d,(H[3]*x+H[4]*y+H[5])/d]}
+function findMarkers(imageData,w,h){
+ const d=imageData.data,scale=Math.min(1,1000/w),sw=Math.round(w*scale),sh=Math.round(h*scale),small=document.createElement("canvas");small.width=sw;small.height=sh;
+ const sx=small.getContext("2d");const tmp=document.createElement("canvas");tmp.width=w;tmp.height=h;tmp.getContext("2d").putImageData(imageData,0,0);sx.drawImage(tmp,0,0,sw,sh);
+ const pix=sx.getImageData(0,0,sw,sh).data,bin=new Uint8Array(sw*sh),seen=new Uint8Array(sw*sh);
+ for(let i=0;i<sw*sh;i++){let k=i*4;let lum=.299*pix[k]+.587*pix[k+1]+.114*pix[k+2];bin[i]=lum<75?1:0}
+ const comps=[];
+ for(let y=0;y<sh;y++)for(let x=0;x<sw;x++){let idx=y*sw+x;if(!bin[idx]||seen[idx])continue;
+ let stack=[idx];seen[idx]=1;let minX=x,maxX=x,minY=y,maxY=y,count=0;
+ while(stack.length){let q=stack.pop(),qx=q%sw,qy=(q/sw)|0;count++;if(qx<minX)minX=qx;if(qx>maxX)maxX=qx;if(qy<minY)minY=qy;if(qy>maxY)maxY=qy;
+ const ns=[q-1,q+1,q-sw,q+sw];for(let z of ns){if(z<0||z>=sw*sh)continue;let zx=z%sw,zy=(z/sw)|0;if(Math.abs(zx-qx)+Math.abs(zy-qy)!==1)continue;if(bin[z]&&!seen[z]){seen[z]=1;stack.push(z)}}}
+ let ww=maxX-minX+1,hh=maxY-minY+1,area=ww*hh,ratio=ww/hh;
+ if(count>80&&area>100&&area<5000&&ratio>.72&&ratio<1.28&&ww>8&&hh>8)comps.push({x:(minX+maxX)/2/scale,y:(minY+maxY)/2/scale,ww,hh});
+ }
+ const zones=[["tl",0,0],["tr",1,0],["br",1,1],["bl",0,1]],out=[];
+ for(const [name,right,bottom] of zones){let best=null,bestScore=Infinity;
+ for(const c of comps){let nx=c.x/w,ny=c.y/h;if((right?nx<.55:nx>.45)||(bottom?ny<.55:ny>.45))continue;
+ let targetX=right?.925:.075,targetY=bottom?.947:.053,score=Math.hypot(nx-targetX,ny-targetY)+Math.abs(Math.log(c.ww/c.hh))*.2;
+ if(score<bestScore){bestScore=score;best=c}}
+ if(!best)throw new Error("لم أتمكن من اكتشاف المربع الأسود المرجعي: "+name);out.push([best.x,best.y]);
+ }return out;
+}
+const OMR={
+ pageW:210,pageH:297,markerSize:8,
+ markers:{tl:[16,16],tr:[194,16],br:[194,281],bl:[16,281]},
+ bubbles:[
+{"question":1,"choice":"أ","cx_mm":135,"cy_mm":98.25},{"question":1,"choice":"ب","cx_mm":105,"cy_mm":98.25},{"question":1,"choice":"ج","cx_mm":75,"cy_mm":98.25},{"question":1,"choice":"د","cx_mm":45,"cy_mm":98.25},{"question":2,"choice":"أ","cx_mm":135,"cy_mm":110.75},{"question":2,"choice":"ب","cx_mm":105,"cy_mm":110.75},{"question":2,"choice":"ج","cx_mm":75,"cy_mm":110.75},{"question":2,"choice":"د","cx_mm":45,"cy_mm":110.75},{"question":3,"choice":"أ","cx_mm":135,"cy_mm":123.25},{"question":3,"choice":"ب","cx_mm":105,"cy_mm":123.25},{"question":3,"choice":"ج","cx_mm":75,"cy_mm":123.25},{"question":3,"choice":"د","cx_mm":45,"cy_mm":123.25},{"question":4,"choice":"أ","cx_mm":135,"cy_mm":135.75},{"question":4,"choice":"ب","cx_mm":105,"cy_mm":135.75},{"question":4,"choice":"ج","cx_mm":75,"cy_mm":135.75},{"question":4,"choice":"د","cx_mm":45,"cy_mm":135.75},{"question":5,"choice":"أ","cx_mm":135,"cy_mm":148.25},{"question":5,"choice":"ب","cx_mm":105,"cy_mm":148.25},{"question":5,"choice":"ج","cx_mm":75,"cy_mm":148.25},{"question":5,"choice":"د","cx_mm":45,"cy_mm":148.25},{"question":6,"choice":"أ","cx_mm":135,"cy_mm":160.75},{"question":6,"choice":"ب","cx_mm":105,"cy_mm":160.75},{"question":6,"choice":"ج","cx_mm":75,"cy_mm":160.75},{"question":6,"choice":"د","cx_mm":45,"cy_mm":160.75},{"question":7,"choice":"أ","cx_mm":135,"cy_mm":173.25},{"question":7,"choice":"ب","cx_mm":105,"cy_mm":173.25},{"question":7,"choice":"ج","cx_mm":75,"cy_mm":173.25},{"question":7,"choice":"د","cx_mm":45,"cy_mm":173.25},{"question":8,"choice":"أ","cx_mm":135,"cy_mm":185.75},{"question":8,"choice":"ب","cx_mm":105,"cy_mm":185.75},{"question":8,"choice":"ج","cx_mm":75,"cy_mm":185.75},{"question":8,"choice":"د","cx_mm":45,"cy_mm":185.75},{"question":9,"choice":"أ","cx_mm":135,"cy_mm":198.25},{"question":9,"choice":"ب","cx_mm":105,"cy_mm":198.25},{"question":9,"choice":"ج","cx_mm":75,"cy_mm":198.25},{"question":9,"choice":"د","cx_mm":45,"cy_mm":198.25},{"question":10,"choice":"أ","cx_mm":135,"cy_mm":210.75},{"question":10,"choice":"ب","cx_mm":105,"cy_mm":210.75},{"question":10,"choice":"ج","cx_mm":75,"cy_mm":210.75},{"question":10,"choice":"د","cx_mm":45,"cy_mm":210.75},{"question":11,"choice":"أ","cx_mm":135,"cy_mm":223.25},{"question":11,"choice":"ب","cx_mm":105,"cy_mm":223.25},{"question":11,"choice":"ج","cx_mm":75,"cy_mm":223.25},{"question":11,"choice":"د","cx_mm":45,"cy_mm":223.25},{"question":12,"choice":"أ","cx_mm":135,"cy_mm":235.75},{"question":12,"choice":"ب","cx_mm":105,"cy_mm":235.75},{"question":12,"choice":"ج","cx_mm":75,"cy_mm":235.75},{"question":12,"choice":"د","cx_mm":45,"cy_mm":235.75},{"question":13,"choice":"أ","cx_mm":135,"cy_mm":248.25},{"question":13,"choice":"ب","cx_mm":105,"cy_mm":248.25},{"question":13,"choice":"ج","cx_mm":75,"cy_mm":248.25},{"question":13,"choice":"د","cx_mm":45,"cy_mm":248.25},{"question":14,"choice":"أ","cx_mm":135,"cy_mm":260.75},{"question":14,"choice":"ب","cx_mm":105,"cy_mm":260.75},{"question":14,"choice":"ج","cx_mm":75,"cy_mm":260.75},{"question":14,"choice":"د","cx_mm":45,"cy_mm":260.75}
+ ],
+ key:{1:["ب",2],2:["ج",2],3:["أ",.5],4:["ج",.5],5:["ب",.5],6:["أ",.5],7:["ج",.5],8:["أ",.5],9:["ب",.5],10:["ب",.5],11:["د",.5],12:["أ",.5],13:["ج",.5],14:["د",.5]}
+};
+function imageFromBlob(blob){return new Promise((resolve,reject)=>{const u=URL.createObjectURL(blob),im=new Image();im.onload=()=>{URL.revokeObjectURL(u);resolve(im)};im.onerror=()=>{URL.revokeObjectURL(u);reject(new Error("تعذر فتح الصورة"))};im.src=u})}
+function solveLinear(A,b){
+ const n=b.length; A=A.map((r,i)=>r.slice().concat([b[i]]));
+ for(let i=0;i<n;i++){let m=i;for(let j=i+1;j<n;j++)if(Math.abs(A[j][i])>Math.abs(A[m][i]))m=j;
+ if(Math.abs(A[m][i])<1e-10)throw new Error("تعذر حساب تصحيح المنظور");
+ [A[i],A[m]]=[A[m],A[i]];let d=A[i][i];for(let k=i;k<=n;k++)A[i][k]/=d;
+ for(let j=0;j<n;j++)if(j!==i){let f=A[j][i];for(let k=i;k<=n;k++)A[j][k]-=f*A[i][k]}}
+ return A.map(r=>r[n]);
+}
+function homography(src,dst){
+ const A=[],b=[];
+ for(let i=0;i<4;i++){let [x,y]=src[i],[u,v]=dst[i];
+ A.push([x,y,1,0,0,0,-u*x,-u*y]);b.push(u);
+ A.push([0,0,0,x,y,1,-v*x,-v*y]);b.push(v)}
+ return solveLinear(A,b).concat([1]);
+}
+function mapPoint(H,x,y){let d=H[6]*x+H[7]*y+1;return [(H[0]*x+H[1]*y+H[2])/d,(H[3]*x+H[4]*y+H[5])/d]}
+function findMarkers(imageData,w,h){
+ const d=imageData.data,scale=Math.min(1,1000/w),sw=Math.round(w*scale),sh=Math.round(h*scale),small=document.createElement("canvas");small.width=sw;small.height=sh;
+ const sx=small.getContext("2d");const tmp=document.createElement("canvas");tmp.width=w;tmp.height=h;tmp.getContext("2d").putImageData(imageData,0,0);sx.drawImage(tmp,0,0,sw,sh);
+ const pix=sx.getImageData(0,0,sw,sh).data,bin=new Uint8Array(sw*sh),seen=new Uint8Array(sw*sh);
+ for(let i=0;i<sw*sh;i++){let k=i*4;let lum=.299*pix[k]+.587*pix[k+1]+.114*pix[k+2];bin[i]=lum<75?1:0}
+ const comps=[];
+ for(let y=0;y<sh;y++)for(let x=0;x<sw;x++){let idx=y*sw+x;if(!bin[idx]||seen[idx])continue;
+ let stack=[idx];seen[idx]=1;let minX=x,maxX=x,minY=y,maxY=y,count=0;
+ while(stack.length){let q=stack.pop(),qx=q%sw,qy=(q/sw)|0;count++;if(qx<minX)minX=qx;if(qx>maxX)maxX=qx;if(qy<minY)minY=qy;if(qy>maxY)maxY=qy;
+ const ns=[q-1,q+1,q-sw,q+sw];for(let z of ns){if(z<0||z>=sw*sh)continue;let zx=z%sw,zy=(z/sw)|0;if(Math.abs(zx-qx)+Math.abs(zy-qy)!==1)continue;if(bin[z]&&!seen[z]){seen[z]=1;stack.push(z)}}}
+ let ww=maxX-minX+1,hh=maxY-minY+1,area=ww*hh,ratio=ww/hh;
+ if(count>80&&area>100&&area<5000&&ratio>.72&&ratio<1.28&&ww>8&&hh>8)comps.push({x:(minX+maxX)/2/scale,y:(minY+maxY)/2/scale,count,area,ww,hh});
+ }
+ // Keep likely corner markers, selecting the most corner-like candidate in each quadrant.
+ const zones=[["tl",0,0],["tr",1,0],["br",1,1],["bl",0,1]],out=[];
+ for(const [name,right,bottom] of zones){let best=null,bestScore=Infinity;
+ for(const c of comps){let nx=c.x/w,ny=c.y/h;if((right?nx<.55:nx>.45)||(bottom?ny<.55:ny>.45))continue;
+ let targetX=right?.925:.075,targetY=bottom?.947:.053;
+ let score=Math.hypot(nx-targetX,ny-targetY)+Math.abs(Math.log(c.ww/c.hh))*.2;
+ if(score<bestScore){bestScore=score;best=c}}
+ if(!best)throw new Error("لم أتمكن من اكتشاف المربع الأسود المرجعي: "+name);
+ out.push([best.x,best.y]);
+ }
+ return out;
+}
+async function readOMR(blob){
+ const im=await imageFromBlob(blob),maxW=1400,scale=Math.min(1,maxW/im.width),sw=Math.round(im.width*scale),sh=Math.round(im.height*scale);
+ const srcCanvas=document.createElement("canvas");srcCanvas.width=sw;srcCanvas.height=sh;
+ const sctx=srcCanvas.getContext("2d",{willReadFrequently:true});sctx.drawImage(im,0,0,sw,sh);
+ const markers=findMarkers(sctx.getImageData(0,0,sw,sh),sw,sh);
+ // Rectify to a canonical A4 canvas so phone-camera aspect ratio cannot distort millimetre coordinates.
+ const cw=900,ch=Math.round(cw*297/210),ppm=cw/210;
+ const dst=[[16*ppm,16*ppm],[194*ppm,16*ppm],[194*ppm,281*ppm],[16*ppm,281*ppm]];
+ const inv=homography(dst,markers);
+ const out=document.createElement("canvas");out.width=cw;out.height=ch;
+ const ox=out.getContext("2d",{willReadFrequently:true}),od=ox.createImageData(cw,ch);
+ const src=sctx.getImageData(0,0,sw,sh).data,odt=od.data;
+ for(let y=0;y<ch;y++)for(let x=0;x<cw;x++){
+  let [sx,sy]=mapPoint(inv,x,y),di=(y*cw+x)*4;
+  if(sx>=0&&sy>=0&&sx<sw-1&&sy<sh-1){let ix=Math.round(sx),iy=Math.round(sy),si=(iy*sw+ix)*4;odt[di]=src[si];odt[di+1]=src[si+1];odt[di+2]=src[si+2];odt[di+3]=255}
+  else{odt[di]=odt[di+1]=odt[di+2]=255;odt[di+3]=255}
+ }
+ ox.putImageData(od,0,0);
+ const gray=ox.getImageData(0,0,cw,ch).data,answers={},review=[],details=[];
+ // Refine each printed bubble centre from its circular outline. This compensates
+ // for small print/camera registration offsets before inspecting the student's mark.
+ function inkAt(x,y){
+  if(x<0||y<0||x>=cw||y>=ch)return false;
+  const k=(Math.round(y)*cw+Math.round(x))*4,r=gray[k],g=gray[k+1],bl=gray[k+2];
+  const lum=.299*r+.587*g+.114*bl;
+  const max=Math.max(r,g,bl),min=Math.min(r,g,bl),sat=max-min;
+  // Detect dark graphite/ink and visible chromatic marks of ANY hue.
+  // Saturation is measured independently of hue so red, blue, green and other pens count.
+  return lum<178 || (sat>24 && max<248 && lum<242);
+ }
+ function refineCenter(b){
+  const bx=b.cx_mm*ppm,by=b.cy_mm*ppm,step=.35*ppm,range=2.1*ppm;
+  let best={x:bx,y:by,score:-1};
+  for(let oy=-range;oy<=range;oy+=step)for(let ox=-range;ox<=range;ox+=step){
+   const x=bx+ox,y=by+oy;let hit=0,n=0;
+   // The printed bubble outline is a narrow ring at roughly 2.1 mm radius.
+   for(let a=0;a<360;a+=12){const rad=a*Math.PI/180,rr=2.05*ppm;
+    if(inkAt(x+Math.cos(rad)*rr,y+Math.sin(rad)*rr))hit++;n++;
+   }
+   const score=hit/n;
+   if(score>best.score)best={x,y,score};
+  }
+  return best;
+ }
+ for(let q=1;q<=14;q++){
+  const vals={};
+  for(const b of OMR.bubbles.filter(z=>z.question===q)){
+   const center=refineCenter(b),cx=center.x,cy=center.y,core=1.48*ppm;
+   let ink=0,total=0,d1=0,d2=0,n1=0,n2=0;
+   for(let yy=Math.max(0,Math.floor(cy-core));yy<Math.min(ch,Math.ceil(cy+core));yy++){
+    for(let xx=Math.max(0,Math.floor(cx-core));xx<Math.min(cw,Math.ceil(cx+core));xx++){
+     const dx=(xx-cx)/ppm,dy=(yy-cy)/ppm;
+     if(dx*dx+dy*dy>1.48*1.48)continue;
+     const k=(yy*cw+xx)*4,r=gray[k],g=gray[k+1],bl=gray[k+2],lum=.299*r+.587*g+.114*bl;
+     const max=Math.max(r,g,bl),min=Math.min(r,g,bl),sat=max-min;
+     // Hue-independent mark detection: dark ink or a visibly coloured pen stroke.
+     const isInk=lum<178 || (sat>24 && max<248 && lum<242);
+     total++;if(isInk)ink++;
+     // Count ink along both diagonals; X marks need evidence on both strokes.
+     if(Math.abs(dx-dy)<.34 && Math.abs(dx)>.22){n1++;if(isInk)d1++}
+     if(Math.abs(dx+dy)<.34 && Math.abs(dx)>.22){n2++;if(isInk)d2++}
+    }
+   }
+   const fill=total?ink/total:0;
+   const cross=n1&&n2?Math.min(d1/n1,d2/n2):0;
+   // Combine overall mark coverage with evidence of two crossing strokes.
+   // A single clear diagonal/partial stroke also contributes, but less strongly.
+   const diagonal=Math.max(n1?d1/n1:0,n2?d2/n2:0);
+   vals[b.choice]=Math.max(fill*2.15,cross*1.05,diagonal*.52);
+  }
+  const sorted=Object.entries(vals).sort((a,b)=>b[1]-a[1]),top=sorted[0],second=sorted[1];
+  let status="blank",choice=null;
+  // Require a clear dominant mark. Similar responses in two bubbles are ambiguous.
+  if(top[1]>.24 && second[1]>.24 && second[1]>top[1]*.72){status="multiple"}
+  else if(top[1]>.105 && top[1]-second[1]>.045){choice=top[0];status="read"}
+  else if(top[1]>.045){status="unclear"}
+  answers[q]={choice,status,values:vals};
+  if(status!=="read")review.push(q);
+  const correct=OMR.key[q][0],point=OMR.key[q][1],earned=status==="read"&&choice===correct?point:0;
+  details.push({question:q,choice,correct,point,earned,status});
+ }
+ return {answers,details,review,score:details.reduce((s,x)=>s+x.earned,0),markersFound:true,processedAt:new Date().toISOString(),readerVersion:"color-independent-v2"};
+}
+function showResult(res){
+ lastResult=res;$('resultPanel').classList.remove('hidden');
+ $('score').textContent=`${res.score.toFixed(1)} / 10`;
+ $('summary').textContent=res.review.length?`تحتاج الأسئلة التالية إلى مراجعة: ${res.review.join('، ')}`:'تم تحديد جميع الإجابات دون أسئلة معلّقة.';
+ $('details').innerHTML=res.details.map(d=>`<tr class="${d.status==='read'?'':'review'}"><td>${d.question}</td><td>${d.choice||'—'}</td><td>${d.correct}</td><td>${d.earned.toFixed(1)} / ${d.point}</td><td>${d.status==='read'?(d.choice===d.correct?'<span class="correct">صحيح</span>':'<span class="wrong">خطأ</span>'):d.status==='multiple'?'اختيار متعدد':d.status==='blank'?'فارغ':'غير واضح'}</td></tr>`).join('');
+}
+async function runScan(){
+ if(!selectedBlob)return;
+ $('scanBtn').disabled=true;$('status').textContent='جارٍ تحليل الصورة وتصحيح الإجابات…';$('status').className='status';
+ try{const result=await readOMR(selectedBlob);showResult(result);$('status').textContent='اكتمل المسح والتصحيح.';$('status').className='status ok';$('resultPanel').scrollIntoView({behavior:'smooth'});}
+ catch(e){$('resultPanel').classList.add('hidden');$('status').textContent='تعذرت قراءة الورقة: '+e.message;$('status').className='status bad';}
+ finally{$('scanBtn').disabled=false;}
+}
+$('imageInput').onchange=e=>{
+ const f=e.target.files?.[0];if(!f)return;selectedBlob=f;
+ $('previewImg').src=URL.createObjectURL(f);$('previewImg').classList.remove('hidden');
+ $('scanBtn').disabled=false;$('status').textContent='تم اختيار الصورة. سيبدأ التصحيح الآن.';$('resultPanel').classList.add('hidden');
+ runScan();
+};
+$('scanBtn').onclick=runScan;
+function reset(){selectedBlob=null;lastResult=null;$('imageInput').value='';$('previewImg').removeAttribute('src');$('previewImg').classList.add('hidden');$('resultPanel').classList.add('hidden');$('status').textContent='لم يتم اختيار صورة بعد.';$('status').className='status';$('scanBtn').disabled=true;window.scrollTo({top:0,behavior:'smooth'});}
+$('resetBtn').onclick=reset;$('againBtn').onclick=reset;$('printBtn').onclick=()=>window.print();
+</script></body></html>
